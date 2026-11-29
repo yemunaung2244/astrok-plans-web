@@ -1,6 +1,31 @@
 const API_ORIGIN = 'https://astrok-api-gateway.hermorales04.chatgpt.site';
 const PUBLISHABLE_KEY = 'sb_publishable_1r6_U_5D7Il7hvy686kTxw_krFY0Jtc';
 const SESSION_KEY = 'astrok.plans.web.session.v1';
+
+async function fetchWithRetry(path, init = {}, timeoutMs = 18000, maxAttempts = 2) {
+  let lastErr = null;
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const res = await fetch(`${API_ORIGIN}${path}`, { ...init, signal: controller.signal });
+      if ((res.status === 502 || res.status === 503 || res.status === 504) && attempt + 1 < maxAttempts) {
+        lastErr = new Error(`GATEWAY_HTTP_${res.status}`);
+        await new Promise(r => setTimeout(r, 800));
+        continue;
+      }
+      return res;
+    } catch (err) {
+      lastErr = err;
+      if (attempt + 1 < maxAttempts) {
+        await new Promise(r => setTimeout(r, 800));
+      }
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  throw lastErr || new Error('REQUEST_FAILED');
+}
 const LANG_KEY = 'astrok.plans.web.lang.v1';
 const TG_ORIGIN = ['https://', 't.', 'me/'].join('');
 const TG_BOT_HANDLE = 'AstroKpro_bot';
@@ -70,7 +95,7 @@ async function ensureValidToken() {
   }
   if (!state.session.refresh_token) return state.session.access_token;
   try {
-    const res = await fetch(`${API_ORIGIN}/auth/v1/token?grant_type=refresh_token`, {
+    const res = await fetchWithRetry('/auth/v1/token?grant_type=refresh_token', {
       method: 'POST',
       headers: { apikey: PUBLISHABLE_KEY, 'Content-Type': 'application/json' },
       body: JSON.stringify({ refresh_token: state.session.refresh_token })
@@ -97,7 +122,7 @@ async function ensureValidToken() {
 async function callRpc(rpcName, body = {}) {
   const token = await ensureValidToken();
   if (!token) throw new Error('SIGN_IN_REQUIRED');
-  const res = await fetch(`${API_ORIGIN}/rest/v1/rpc/${rpcName}`, {
+  const res = await fetchWithRetry(`/rest/v1/rpc/${rpcName}`, {
     method: 'POST',
     headers: {
       apikey: PUBLISHABLE_KEY,
@@ -415,10 +440,10 @@ function bindEvents() {
     state.authMsg = '';
     render();
     try {
-      const endpoint = state.authMode === 'signup'
-        ? `${API_ORIGIN}/auth/v1/signup`
-        : `${API_ORIGIN}/auth/v1/token?grant_type=password`;
-      const res = await fetch(endpoint, {
+      const path = state.authMode === 'signup'
+        ? '/auth/v1/signup'
+        : '/auth/v1/token?grant_type=password';
+      const res = await fetchWithRetry(path, {
         method: 'POST',
         headers: { apikey: PUBLISHABLE_KEY, 'Content-Type': 'application/json' },
         body: JSON.stringify({ email, password })
